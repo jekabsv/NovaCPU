@@ -16,7 +16,7 @@ module BRAM(
 
     output reg [31:0] data_out,
     output reg [31:0] instruction_out
-)
+);
 
     reg [7:0] Mem [2**16-1:0];
 
