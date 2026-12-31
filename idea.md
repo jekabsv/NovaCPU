@@ -305,35 +305,35 @@ Counts how many instructions have been retired/executed.
 
 ## RV32Ziscr instructions
 
-    CSRRW csr[31:20], rs1[19:15], 001, rd[11:7], 1110111
+    CSRRW csr[31:20], rs1[19:15], 001, rd[11:7], 1110011
     CSR -> rd; rs1 -> CSR
 
 ---
 
-    CSRRS csr[31:20], rs1[19:15], 010, rd[11:7], 1110111
+    CSRRS csr[31:20], rs1[19:15], 010, rd[11:7], 1110011
     CSR -> rd; 
     CSR | rs1 -> CSR
 
 ---
 
-    CSRRC csr[31:20], rs1[19:15], 011, rd[11:7], 1110111
+    CSRRC csr[31:20], rs1[19:15], 011, rd[11:7], 1110011
     CSR -> rd;
     CSR & ~rs1 -> CSR
 
 ---
 
-    CSRRWI csr[31:20], uimm[19:15], 101, rd[11:7], 1110111
+    CSRRWI csr[31:20], uimm[19:15], 101, rd[11:7], 1110011
     CSR -> rd;
     ZeroExtend(uimm) -> CSR
 
 ---
 
-    CSRRSI csr[31:20], uimm[19:15], 110, rd[11:7], 1110111
+    CSRRSI csr[31:20], uimm[19:15], 110, rd[11:7], 1110011
     CSR -> rd;
     CSR | ZeroExtend(uimm) -> CSR
 
 ---
 
-    CSRRCI csr[31:20], uimm[19:15], 111, rd[11:7], 1110111
+    CSRRCI csr[31:20], uimm[19:15], 111, rd[11:7], 1110011
     CSR -> rd;
     CSR & ~ZeroExtend(uimm) -> CSR
