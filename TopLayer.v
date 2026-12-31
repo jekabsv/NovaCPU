@@ -1,7 +1,6 @@
 //TODO
-//move files
+// move files:
 // CPU.v
 // GPIO.v
 // UART.v
-// write tests
-// get verilog working
+// get verilator working
