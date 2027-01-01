@@ -1,7 +1,8 @@
 //NovaCPU core
 //3 stage pipeline: Fetch, Decode/Execute (de), Mem/Writeback (mw)
-//BRAM and Timers are in TopLayer.v, not here
-//TODO: forwarding, branches/jumps, load/store, CSR and traps
+//TODO: load/store, CSR and traps
+
+
 `include "ALU.v"
 `include "Registry.v"
 `include "Decoder.v"
@@ -30,6 +31,7 @@ module CPU(
     wire [4:0] rs1_addr;
     wire [4:0] rs2_addr;
     wire [4:0] rd_addr;
+    wire [2:0] funct3;
     wire [31:0] imm;
 
     wire [3:0] alu_control;
@@ -38,13 +40,26 @@ module CPU(
     wire [1:0] result_sel;
     wire reg_write;
 
+    wire branch;
+    wire jump;
+    wire jalr;
+
     wire [31:0] rs1_data;
     wire [31:0] rs2_data;
+
+    reg [31:0] rs1_value; //after forwarding, use these instead of rs1_data/rs2_data
+    reg [31:0] rs2_value;
+    wire signed [31:0] signed_rs1 = rs1_value;
+    wire signed [31:0] signed_rs2 = rs2_value;
 
     reg [31:0] operand_a;
     reg [31:0] operand_b;
     wire [31:0] alu_result;
     reg [31:0] de_result;
+
+    reg branch_condition;
+    reg [31:0] target; //branch/jump address
+    wire taken = de_valid & (jump | (branch & branch_condition));
 
     assign fetch_enable = 1'b1;
     assign fetch_addr = pc;
@@ -55,7 +70,7 @@ module CPU(
         .rs1_addr(rs1_addr),
         .rs2_addr(rs2_addr),
         .rd_addr(rd_addr),
-        .funct3(), //branches
+        .funct3(funct3),
         .imm(imm),
         .alu_control(alu_control),
         .alu_a_sel(alu_a_sel),
@@ -64,9 +79,9 @@ module CPU(
         .reg_write(reg_write),
         .load(), //load/store
         .store(),
-        .branch(), //branches
-        .jump(),
-        .jalr(),
+        .branch(branch),
+        .jump(jump),
+        .jalr(jalr),
         .csr_enable(), //CSR and traps
         .csr_write(),
         .csr_use_imm(),
@@ -96,19 +111,33 @@ module CPU(
     );
 
 
+    always @(*) begin //forwarding, rd of the previous instruction isnt in the registry yet
+        if(mw_reg_write && mw_rd != 5'b00000 && mw_rd == rs1_addr) begin
+            rs1_value = mw_result;
+        end else begin
+            rs1_value = rs1_data;
+        end
+
+        if(mw_reg_write && mw_rd != 5'b00000 && mw_rd == rs2_addr) begin
+            rs2_value = mw_result;
+        end else begin
+            rs2_value = rs2_data;
+        end
+    end
+
     always @(*) begin //ALU inputs
         if(alu_a_sel == 2'b01) begin
             operand_a = de_pc;
         end else if(alu_a_sel == 2'b10) begin
             operand_a = 32'b0;
         end else begin
-            operand_a = rs1_data;
+            operand_a = rs1_value;
         end
 
         if(alu_b_sel) begin
             operand_b = imm;
         end else begin
-            operand_b = rs2_data;
+            operand_b = rs2_value;
         end
     end
 
@@ -122,10 +151,32 @@ module CPU(
         end
     end
 
+    always @(*) begin //branches
+        case(funct3)
+            3'b000: branch_condition = (rs1_value == rs2_value); //BEQ
+            3'b001: branch_condition = (rs1_value != rs2_value); //BNE
+            3'b100: branch_condition = (signed_rs1 < signed_rs2); //BLT
+            3'b101: branch_condition = (signed_rs1 >= signed_rs2); //BGE
+            3'b110: branch_condition = (rs1_value < rs2_value); //BLTU
+            3'b111: branch_condition = (rs1_value >= rs2_value); //BGEU
+            default: branch_condition = 1'b0;
+        endcase
+    end
+
+    always @(*) begin //branch/jump target
+        if(jalr) begin
+            target = (rs1_value + imm) & ~32'd1;
+        end else begin
+            target = de_pc + imm;
+        end
+    end
+
 
     always @(posedge clk or posedge rst) begin //Fetch
         if(rst) begin
             pc <= 32'b0;
+        end else if(taken) begin
+            pc <= target;
         end else begin
             pc <= pc + 32'd4;
         end
@@ -137,7 +188,7 @@ module CPU(
             de_valid <= 1'b0;
         end else begin
             de_pc <= pc;
-            de_valid <= 1'b1;
+            de_valid <= ~taken; //instruction after a taken branch/jump is wrong
         end
     end
 

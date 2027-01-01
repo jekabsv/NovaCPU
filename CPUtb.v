@@ -1,5 +1,5 @@
 //CPU testbench
-//step 1: fetch, decoder, ALU and writeback
+//fetch, decoder, ALU, writeback, forwarding, branches and jumps
 
 `timescale 1ns / 1ps
 `include "BRAM.v"
@@ -68,12 +68,51 @@ module CPU_tb;
             count = count + 1;
         end
     endtask
-    
+
     task check_program;
         begin
             for(i = 0; i < count; i = i + 1) begin
                 check(cpu.registry.registers[test_rd[i]], test_expected[i], test_name[i]);
             end
+        end
+    endtask
+
+    task new_program; //reset and empty the memory
+        begin
+            rst = 1;
+            count = 0;
+            for(i = 0; i < 16384; i = i + 1) begin
+                bram.Mem[i] = NOP;
+            end
+            @(negedge clk);
+            @(negedge clk);
+        end
+    endtask
+
+    task put(input [31:0] instr); //same as add, but without a check
+        begin
+            bram.Mem[count] = instr;
+            count = count + 1;
+        end
+    endtask
+
+    task check_reg(input [4:0] register, input [31:0] expected, input [8*32-1:0] name);
+        begin
+            check(cpu.registry.registers[register], expected, name);
+        end
+    endtask
+
+    task test_branch(input [2:0] funct3, input [11:0] a, input [11:0] b, input taken, input [8*32-1:0] name);
+        begin
+            new_program;
+            put({a, 5'd0, 3'b000, 5'd1, 7'b0010011}); //addi x1, x0, a
+            put({b, 5'd0, 3'b000, 5'd2, 7'b0010011}); //addi x2, x0, b
+            put({7'b0, 5'd2, 5'd1, funct3, 5'b01000, 7'b1100011}); //branch x1, x2, +8
+            put(32'h00100193); //addi x3, x0, 1 - only runs if not taken
+            put(32'h00100213); //addi x4, x0, 1 - always runs
+            rst = 0;
+            repeat(12) @(negedge clk);
+            check({cpu.registry.registers[4][0], cpu.registry.registers[3][0]}, {1'b1, !taken}, name);
         end
     endtask
 
@@ -88,10 +127,9 @@ module CPU_tb;
         end
 
         // x1 = 5 and x2 = -3 are used by everything else
-        // every instruction writes its own register, so all of them can be checked at the end
         add(32'h00500093, 1, 32'h00000005, "addi x1, x0, 5");
         add(32'hFFD00113, 2, 32'hFFFFFFFD, "addi x2, x0, -3");
-        add(NOP, 0, 32'h00000000, "nop"); //x2 isnt written yet, no forwarding
+        add(NOP, 0, 32'h00000000, "nop");
 
         // I-type
         add(32'h7FF08193, 3, 32'h00000804, "addi x3, x1, 2047");
@@ -172,6 +210,77 @@ module CPU_tb;
         repeat(60) @(negedge clk);
         check(cpu.registry.registers[13], 32'h00000008, "sub after second reset");
         check(cpu.registry.registers[24], 32'h00001060, "auipc after second reset");
+
+        // forwarding, branches and jumps
+        new_program;
+        put(32'h00500093); //00 addi x1, x0, 5
+        put(32'h00108113); //04 addi x2, x1, 1
+        put(32'h002081B3); //08 add x3, x1, x2
+        put(32'h00700013); //0C addi x0, x0, 7
+        put(32'h00000233); //10 add x4, x0, x0
+        put(32'h00208463); //14 beq x1, x2, +8 - not taken
+        put(32'h00100293); //18 addi x5, x0, 1
+        put(32'h00209463); //1C bne x1, x2, +8 - taken
+        put(32'h00100313); //20 addi x6, x0, 1 - cancelled
+        put(32'h008003EF); //24 jal x7, +8
+        put(32'h00200313); //28 addi x6, x0, 2 - cancelled
+        put(32'h01038413); //2C addi x8, x7, 16
+        put(32'h00140467); //30 jalr x8, 1(x8) - to 0x38
+        put(32'h00300313); //34 addi x6, x0, 3 - cancelled
+        put(32'h00300493); //38 addi x9, x0, 3
+        put(32'h00158593); //3C addi x11, x11, 1 - loop start
+        put(32'hFFF48493); //40 addi x9, x9, -1
+        put(32'hFE049CE3); //44 bne x9, x0, -8
+        put(32'h00100513); //48 addi x10, x0, 1
+        put(32'h00000463); //4C beq x0, x0, +8 - taken
+        put(32'h00C0006F); //50 jal x0, +12 - cancelled, must not jump
+        put(32'h00100613); //54 addi x12, x0, 1
+        put(32'h00100693); //58 addi x13, x0, 1
+        put(32'h00200693); //5C addi x13, x0, 2
+        put(32'h00D68733); //60 add x14, x13, x13
+        put(32'h00100463); //64 beq x0, x1, +8 - not taken, its imm looks like rd = x8
+        put(32'h000407B3); //68 add x15, x8, x0
+        rst = 0;
+
+        repeat(28) @(negedge clk);
+        check_reg(10, 32'h00000000, "x10 after 28 clocks");
+        @(negedge clk);
+        check_reg(10, 32'h00000001, "x10 after 29 clocks"); //1 empty cycle for each taken branch/jump
+        repeat(20) @(negedge clk);
+
+        check_reg(2, 32'h00000006, "forward to rs1");
+        check_reg(3, 32'h0000000B, "forward to rs2");
+        check_reg(4, 32'h00000000, "x0 is not forwarded");
+        check_reg(5, 32'h00000001, "beq not taken");
+        check_reg(6, 32'h00000000, "wrong instructions cancelled");
+        check_reg(7, 32'h00000028, "jal rd");
+        check_reg(8, 32'h00000034, "jalr rd, same as rs1");
+        check_reg(9, 32'h00000000, "loop counter");
+        check_reg(11, 32'h00000003, "loop ran 3 times");
+        check_reg(12, 32'h00000001, "cancelled jal does not jump");
+        check_reg(14, 32'h00000004, "forward newest value to both");
+        check_reg(15, 32'h00000034, "branch is not forwarded");
+        check(fetch_addr[1:0], 2'b00, "jalr clears bit 0"); //PC would stay odd
+
+        // branches, b is always forwarded
+        test_branch(3'b000, -12'd3, 12'd5, 1'b0, "BEQ -3, 5");
+        test_branch(3'b000, 12'd5, -12'd3, 1'b0, "BEQ 5, -3");
+        test_branch(3'b000, 12'd5, 12'd5, 1'b1, "BEQ 5, 5");
+        test_branch(3'b001, -12'd3, 12'd5, 1'b1, "BNE -3, 5");
+        test_branch(3'b001, 12'd5, -12'd3, 1'b1, "BNE 5, -3");
+        test_branch(3'b001, 12'd5, 12'd5, 1'b0, "BNE 5, 5");
+        test_branch(3'b100, -12'd3, 12'd5, 1'b1, "BLT -3, 5");
+        test_branch(3'b100, 12'd5, -12'd3, 1'b0, "BLT 5, -3");
+        test_branch(3'b100, 12'd5, 12'd5, 1'b0, "BLT 5, 5");
+        test_branch(3'b101, -12'd3, 12'd5, 1'b0, "BGE -3, 5");
+        test_branch(3'b101, 12'd5, -12'd3, 1'b1, "BGE 5, -3");
+        test_branch(3'b101, 12'd5, 12'd5, 1'b1, "BGE 5, 5");
+        test_branch(3'b110, -12'd3, 12'd5, 1'b0, "BLTU -3, 5"); //-3 is a big number here
+        test_branch(3'b110, 12'd5, -12'd3, 1'b1, "BLTU 5, -3");
+        test_branch(3'b110, 12'd5, 12'd5, 1'b0, "BLTU 5, 5");
+        test_branch(3'b111, -12'd3, 12'd5, 1'b1, "BGEU -3, 5");
+        test_branch(3'b111, 12'd5, -12'd3, 1'b0, "BGEU 5, -3");
+        test_branch(3'b111, 12'd5, 12'd5, 1'b1, "BGEU 5, 5");
 
         if(errors == 0) begin
             $display("ALL PASSED");
