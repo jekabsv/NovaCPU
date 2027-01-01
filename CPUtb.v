@@ -1,5 +1,5 @@
 //CPU testbench
-//fetch, decoder, ALU, writeback, forwarding, branches and jumps
+//fetch, decoder, ALU, writeback, forwarding, branches, jumps, loads and stores
 
 `timescale 1ns / 1ps
 `include "BRAM.v"
@@ -14,6 +14,16 @@ module CPU_tb;
     wire [31:0] fetch_addr;
     wire [31:0] instruction;
 
+    wire load_request;
+    wire store_request;
+    wire [31:0] addr;
+    wire [2:0] mode;
+    wire [31:0] store_data;
+    wire [31:0] load_data;
+
+    integer load_count;
+    integer store_count;
+
     integer errors;
     integer i;
 
@@ -27,7 +37,13 @@ module CPU_tb;
         .rst(rst),
         .fetch_enable(fetch_enable),
         .fetch_addr(fetch_addr),
-        .instruction(instruction)
+        .instruction(instruction),
+        .load_request(load_request),
+        .store_request(store_request),
+        .addr(addr),
+        .mode(mode),
+        .store_data(store_data),
+        .load_data(load_data)
     );
 
     BRAM bram(
@@ -35,16 +51,23 @@ module CPU_tb;
         .fetch_enable(fetch_enable),
         .fetch_addr(fetch_addr[15:0]),
         .instruction_out(instruction),
-        .read_enable(1'b0), //no load/store yet
-        .write_enable(1'b0),
-        .data_addr(16'b0),
-        .mode(3'b000),
-        .data_in(32'b0),
-        .data_out(),
+        .read_enable(load_request), //no address decoder here, everything goes to BRAM
+        .write_enable(store_request),
+        .data_addr(addr[15:0]),
+        .mode(mode),
+        .data_in(store_data),
+        .data_out(load_data),
         .misaligned()
     );
 
     always #5 clk = ~clk;
+
+    always @(posedge clk) begin //counts the requests
+        if(load_request)
+            load_count = load_count + 1;
+        if(store_request)
+            store_count = store_count + 1;
+    end
 
     localparam NOP = 32'h00000013;
 
@@ -121,6 +144,8 @@ module CPU_tb;
         rst = 1;
         errors = 0;
         count = 0;
+        load_count = 0;
+        store_count = 0;
 
         for(i = 0; i < 16384; i = i + 1) begin
             bram.Mem[i] = NOP;
@@ -281,6 +306,72 @@ module CPU_tb;
         test_branch(3'b111, -12'd3, 12'd5, 1'b1, "BGEU -3, 5");
         test_branch(3'b111, 12'd5, -12'd3, 1'b0, "BGEU 5, -3");
         test_branch(3'b111, 12'd5, 12'd5, 1'b1, "BGEU 5, 5");
+
+        // loads and stores, data is at 0x400
+        new_program;
+        put(32'h40000093); //00 addi x1, x0, 0x400
+        put(32'h87654137); //04 lui x2, 0x87654
+        put(32'h32110113); //08 addi x2, x2, 0x321
+        put(32'h0020A023); //0C sw x2, 0(x1) - store the value from the previous instruction
+        put(32'h0000A183); //10 lw x3, 0(x1) - load right after the store
+        put(32'h00318233); //14 add x4, x3, x3 - use the loaded value right away
+        put(32'h00308283); //18 lb x5, 3(x1)
+        put(32'h0030C303); //1C lbu x6, 3(x1)
+        put(32'h00209383); //20 lh x7, 2(x1)
+        put(32'h0020D403); //24 lhu x8, 2(x1)
+        put(32'h00108483); //28 lb x9, 1(x1)
+        put(32'h0000A223); //2C sw x0, 4(x1)
+        put(32'h002082A3); //30 sb x2, 5(x1)
+        put(32'h00209523); //34 sh x2, 10(x1)
+        put(32'hFFC0A503); //38 lw x10, -4(x1)
+        put(32'h0000A583); //3C lw x11, 0(x1)
+        put(32'h00B0A623); //40 sw x11, 12(x1) - store the loaded value
+        put(32'h40400613); //44 addi x12, x0, 0x404
+        put(32'h00C0A823); //48 sw x12, 16(x1)
+        put(32'h0100A683); //4C lw x13, 16(x1)
+        put(32'h0006A703); //50 lw x14, 0(x13) - loaded value is the address
+        put(32'h0000A783); //54 lw x15, 0(x1)
+        put(32'h00278463); //58 beq x15, x2, +8 - taken, compares the loaded value
+        put(32'h0000A023); //5C sw x0, 0(x1) - cancelled
+        put(32'h00100813); //60 addi x16, x0, 1
+        put(32'h00000463); //64 beq x0, x0, +8 - taken
+        put(32'h0000A883); //68 lw x17, 0(x1) - cancelled
+        put(32'h0000A003); //6C lw x0, 0(x1)
+        put(32'h00000933); //70 add x18, x0, x0
+        put(32'h0000A983); //74 lw x19, 0(x1)
+        put(32'h00900A13); //78 addi x20, x0, 9
+        bram.Mem[255] = 32'hCAFEBABE; //0x3FC
+        load_count = 0;
+        store_count = 0;
+        rst = 0;
+
+        repeat(32) @(negedge clk);
+        check_reg(20, 32'h00000000, "x20 after 32 clocks");
+        @(negedge clk);
+        check_reg(20, 32'h00000009, "x20 after 33 clocks"); //loads never stall
+        repeat(5) @(negedge clk);
+
+        check_reg(3, 32'h87654321, "lw after sw");
+        check_reg(4, 32'h0ECA8642, "forward loaded value");
+        check_reg(5, 32'hFFFFFF87, "lb");
+        check_reg(6, 32'h00000087, "lbu");
+        check_reg(7, 32'hFFFF8765, "lh");
+        check_reg(8, 32'h00008765, "lhu");
+        check_reg(9, 32'h00000043, "lb positive");
+        check_reg(10, 32'hCAFEBABE, "lw negative offset");
+        check_reg(13, 32'h00000404, "lw pointer");
+        check_reg(14, 32'h00002100, "forward loaded value to address");
+        check_reg(16, 32'h00000001, "after the taken branch");
+        check_reg(17, 32'h00000000, "cancelled lw");
+        check_reg(18, 32'h00000000, "lw x0 is not forwarded");
+        check_reg(19, 32'h87654321, "cancelled sw");
+
+        check(bram.Mem[256], 32'h87654321, "sw");
+        check(bram.Mem[257], 32'h00002100, "sb");
+        check(bram.Mem[258], 32'h43210013, "sh"); //the rest is still NOP
+        check(bram.Mem[259], 32'h87654321, "forward loaded value to sw");
+        check(load_count, 13, "load requests"); //cancelled ones are not sent
+        check(store_count, 6, "store requests");
 
         if(errors == 0) begin
             $display("ALL PASSED");

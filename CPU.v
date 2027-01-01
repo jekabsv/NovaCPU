@@ -1,6 +1,6 @@
 //NovaCPU core
 //3 stage pipeline: Fetch, Decode/Execute (de), Mem/Writeback (mw)
-//TODO: load/store, CSR and traps
+//TODO: CSR and traps
 
 
 `include "ALU.v"
@@ -13,7 +13,14 @@ module CPU(
 
     output wire fetch_enable,
     output wire [31:0] fetch_addr,
-    input wire [31:0] instruction
+    input wire [31:0] instruction,
+
+    output wire load_request,
+    output wire store_request,
+    output wire [31:0] addr,
+    output wire [2:0] mode, // funct3
+    output wire [31:0] store_data,
+    input wire [31:0] load_data //arrives 1 cycle later, when the load is in mw
 );
 
     //Fetch
@@ -25,8 +32,10 @@ module CPU(
 
     //Mem/Writeback
     reg mw_reg_write;
+    reg mw_load;
     reg [4:0] mw_rd;
     reg [31:0] mw_result;
+    reg [31:0] mw_data; //goes to rd, load_data or mw_result
 
     wire [4:0] rs1_addr;
     wire [4:0] rs2_addr;
@@ -39,6 +48,9 @@ module CPU(
     wire alu_b_sel;
     wire [1:0] result_sel;
     wire reg_write;
+
+    wire load;
+    wire store;
 
     wire branch;
     wire jump;
@@ -64,6 +76,12 @@ module CPU(
     assign fetch_enable = 1'b1;
     assign fetch_addr = pc;
 
+    assign load_request = load & de_valid;
+    assign store_request = store & de_valid;
+    assign addr = alu_result;
+    assign mode = funct3;
+    assign store_data = rs2_value;
+
 
     Decoder decoder(
         .instruction(instruction),
@@ -77,8 +95,8 @@ module CPU(
         .alu_b_sel(alu_b_sel),
         .result_sel(result_sel),
         .reg_write(reg_write),
-        .load(), //load/store
-        .store(),
+        .load(load),
+        .store(store),
         .branch(branch),
         .jump(jump),
         .jalr(jalr),
@@ -97,7 +115,7 @@ module CPU(
         .rs1_addr(rs1_addr),
         .rs2_addr(rs2_addr),
         .rd_addr(mw_rd),
-        .rd_data(mw_result),
+        .rd_data(mw_data),
         .reg_write_enable(mw_reg_write),
         .rs1_data(rs1_data),
         .rs2_data(rs2_data)
@@ -111,15 +129,23 @@ module CPU(
     );
 
 
+    always @(*) begin //load or normal result
+        if(mw_load) begin
+            mw_data = load_data;
+        end else begin
+            mw_data = mw_result;
+        end
+    end
+
     always @(*) begin //forwarding, rd of the previous instruction isnt in the registry yet
         if(mw_reg_write && mw_rd != 5'b00000 && mw_rd == rs1_addr) begin
-            rs1_value = mw_result;
+            rs1_value = mw_data;
         end else begin
             rs1_value = rs1_data;
         end
 
         if(mw_reg_write && mw_rd != 5'b00000 && mw_rd == rs2_addr) begin
-            rs2_value = mw_result;
+            rs2_value = mw_data;
         end else begin
             rs2_value = rs2_data;
         end
@@ -195,10 +221,12 @@ module CPU(
     always @(posedge clk or posedge rst) begin //Decode/Execute -> Mem/Writeback
         if(rst) begin
             mw_reg_write <= 1'b0;
+            mw_load <= 1'b0;
             mw_rd <= 5'b0;
             mw_result <= 32'b0;
         end else begin
             mw_reg_write <= reg_write & de_valid;
+            mw_load <= load;
             mw_rd <= rd_addr;
             mw_result <= de_result;
         end
